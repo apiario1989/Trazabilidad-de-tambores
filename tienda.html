@@ -172,10 +172,11 @@ td.num,td.mono{white-space:nowrap}
 .modal-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-weight:600;z-index:30;max-width:calc(100% - 32px);box-shadow:0 6px 20px rgba(0,0,0,.25)}
 #toast.err{background:var(--bad);color:#fff}
-.camv{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:4/3;max-width:100%}
-.camv video{width:100%;height:100%;object-fit:cover;display:block}
-.camv .guide{position:absolute;left:8%;right:8%;top:38%;bottom:38%;border:2px solid rgba(255,255,255,.85);border-radius:8px;box-shadow:0 0 0 999px rgba(0,0,0,.28)}
-.camv .guide::after{content:"";position:absolute;left:4%;right:4%;top:50%;height:2px;background:#ff4d4d}
+.camv{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9;max-width:100%;max-height:60vh;margin:0 auto}
+.camv video{width:100%;height:100%;object-fit:contain;display:block}
+.camv .guide{position:absolute;left:5%;right:5%;top:35%;bottom:35%;border:2px solid rgba(255,255,255,.9);border-radius:8px;box-shadow:0 0 0 999px rgba(0,0,0,.3);transition:border-color .15s}
+.camv .guide::after{content:"";position:absolute;left:3%;right:3%;top:50%;height:2px;background:#ff4d4d}
+.camv.hit .guide{border-color:#3ddc84;box-shadow:0 0 0 999px rgba(30,160,90,.35)}
 .camlog{font-size:.85rem;display:flex;flex-direction:column;gap:2px;max-height:110px;overflow:auto}
 .login{max-width:420px;margin:40px auto;display:flex;flex-direction:column;gap:14px}
 .login-logo{background:var(--paper);border-radius:10px;padding:14px;display:flex;justify-content:center}
@@ -335,7 +336,7 @@ async function fsReq(method,suffix,body,retry=true){
 
 /* ============ datos locales (copia de lo que hay en la nube) ============ */
 let db,outbox=[],cfg;
-const emptyDb=()=>({items:[],ventas:[],movs:[],gastos:[],cola:[],caja:[],tienda:'',recargo:20,cuentas:null,mapPago:null,metaUpd:'',since:{items:'',ventas:'',movs:'',gastos:'',cola:'',caja:''}});
+const emptyDb=()=>({items:[],ventas:[],movs:[],gastos:[],cola:[],caja:[],perms:null,pinHash:'',tienda:'',recargo:20,cuentas:null,mapPago:null,metaUpd:'',since:{items:'',ventas:'',movs:'',gastos:'',cola:'',caja:''}});
 const cacheKey=()=>'percha_cache_'+(auth?auth.uid:'x');
 const outKey=()=>'percha_outbox_'+(auth?auth.uid:'x');
 function loadLocal(){db=Object.assign(emptyDb(),LS.get(cacheKey(),{}));if(!Array.isArray(db.caja))db.caja=[];outbox=LS.get(outKey(),[]);
@@ -396,6 +397,8 @@ async function sync(full){
     if(typeof meta.recargoTarjeta==='number'&&meta.recargoTarjeta!==db.recargo){db.recargo=meta.recargoTarjeta;ch=true}
     if(Array.isArray(meta.cuentas)&&JSON.stringify(meta.cuentas)!==JSON.stringify(db.cuentas)){db.cuentas=meta.cuentas;ch=true}
     if(meta.mapPago&&JSON.stringify(meta.mapPago)!==JSON.stringify(db.mapPago)){db.mapPago=meta.mapPago;ch=true}
+    if(meta.perms&&JSON.stringify(meta.perms)!==JSON.stringify(db.perms)){db.perms=meta.perms;ch=true}
+    if((meta.pinHash||'')!==(db.pinHash||'')){db.pinHash=meta.pinHash||'';ch=true}
     net='ok';netMsg='';lastSync=new Date();saveLocal();
   }catch(e){
     if(e instanceof FbErr){net=e.status===403?'err':'off';netMsg=e.status===403?'Firebase no da permiso ('+e.message+'). Revisá las reglas de Firestore.':e.message}
@@ -424,6 +427,18 @@ const recargo=()=>typeof db.recargo==='number'?db.recargo:20;
 /* precio con tarjeta: precio + recargo, redondeado a los $100 */
 const pTarjeta=p=>Math.round((+p||0)*(1+recargo()/100)/100)*100;
 const ES_TARJETA=p=>p==='Débito'||p==='Crédito';
+/* ---- modo vendedor ---- */
+const DEF_PERMS={tabs:['vender','stock','etiquetas'],costos:false,anular:false,hoy:true};
+const perms=()=>Object.assign({},DEF_PERMS,db.perms||{});
+let desbloqueado=false,ultimaAct=Date.now();
+const equipoVendedor=()=>!!LS.get('percha_vendedor',false);
+const isVend=()=>equipoVendedor()&&!!db.pinHash&&!desbloqueado;
+const verCostos=()=>!isVend()||perms().costos;
+const puedeAnular=()=>!isVend()||perms().anular;
+const tabsVisibles=()=>isVend()?TABS.filter(([k])=>k==='vender'||(k!=='datos'&&perms().tabs.includes(k))):TABS;
+async function hashPin(pin){const txt=FIREBASE_PROJECT+':percha:'+pin;
+  try{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(txt));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+  catch(e){let h=5381;for(const ch of txt)h=((h<<5)+h+ch.charCodeAt(0))>>>0;return 'd'+h.toString(16)}}
 /* ---- cuentas de dinero ---- */
 const DEF_CUENTAS=[{id:'efectivo',n:'Efectivo'},{id:'mp',n:'Mercado Pago'},{id:'banco',n:'Banco'}];
 const DEF_MAP={'Efectivo':'efectivo','Débito':'banco','Crédito':'banco','Transferencia':'banco','Mercado Pago':'mp','Otro':'efectivo'};
@@ -498,7 +513,7 @@ function perBar(v){const st=per[v];
 /* ============ UI base ============ */
 const TABS=[['vender','Vender'],['ingresar','Ingresar mercadería'],['stock','Stock'],['etiquetas','Etiquetas'],['ventas','Ventas'],['cajas','Cajas'],['informes','Ingresos'],['patrimonio','Patrimonio'],['gastos','Gastos'],['datos','Ajustes']];
 let view='vender';
-function go(v){if(!TABS.find(t=>t[0]===v))v='vender';view=v;if(location.hash!=='#'+v)history.replaceState(null,'','#'+v);render();window.scrollTo(0,0)}
+function go(v){if(!tabsVisibles().find(t=>t[0]===v))v='vender';view=v;if(location.hash!=='#'+v)history.replaceState(null,'','#'+v);render();window.scrollTo(0,0)}
 function renderSync(){
   const s=$('#syncSt');if(!s)return;const p=outbox.length;
   s.className='sync '+(net||'');
@@ -509,12 +524,13 @@ function renderChrome(){
   $('#shopName').textContent='';
   if(!auth){$('#tabs').innerHTML='';$('#todayStrip').innerHTML='';return}
   const n=db.cola.reduce((a,c)=>a+c.cant,0);
-  $('#tabs').innerHTML=TABS.map(([k,l])=>`<button class="tab" data-act="tab" data-t="${k}" ${view===k?'aria-current="page"':''}>${l}${k==='etiquetas'&&n?` <span class="badge">${n}</span>`:''}</button>`).join('');
+  $('#tabs').innerHTML=tabsVisibles().map(([k,l])=>`<button class="tab" data-act="tab" data-t="${k}" ${view===k?'aria-current="page"':''}>${l}${k==='etiquetas'&&n?` <span class="badge">${n}</span>`:''}</button>`).join('');
   const t=new Date();t.setHours(0,0,0,0);const tm=new Date(t);tm.setDate(t.getDate()+1);const vs=ventasEn(t,tm);
-  $('#todayStrip').innerHTML=`<span>Hoy <b>${money(vs.reduce((a,v)=>a+v.total,0))}</b></span><span><b>${vs.length}</b> ventas</span><button class="sync" id="syncSt" data-act="sync-now"></button>`;
+  const lock=db.pinHash&&equipoVendedor()?(isVend()?`<button class="btn sm" data-act="unlock" title="Ver todo con el PIN">🔒 Modo vendedor</button>`:`<button class="btn sm" data-act="relock" title="Volver a modo vendedor">🔓 Bloquear</button>`):'';
+  $('#todayStrip').innerHTML=`${!isVend()||perms().hoy?`<span>Hoy <b>${money(vs.reduce((a,v)=>a+v.total,0))}</b></span><span><b>${vs.length}</b> ventas</span>`:''}<button class="sync" id="syncSt" data-act="sync-now"></button>${lock}`;
   renderSync();
 }
-function render(){renderChrome();const m=$('#main');
+function render(){if(auth&&!tabsVisibles().find(t=>t[0]===view)){view='vender';history.replaceState(null,'','#vender')}renderChrome();const m=$('#main');
   if(!auth){m.innerHTML=V.login();AFTER.login();return}
   m.innerHTML=`<section class="view">${(V[view]||V.vender)()}</section>`;(AFTER[view]||(()=>{}))();}
 let toastT;
@@ -638,8 +654,8 @@ function ingNueva(){return`
     <label class="f">Proveedor<input id="n-prov" list="dlProv"></label>
   </div>
   <div class="grid g4">
-    <label class="f">Costo unitario<input type="number" min="0" step="1" id="n-costo" placeholder="0"></label>
-    <label class="f">Recargo sobre costo %<input type="number" min="0" step="1" id="n-rec" value="100"></label>
+    ${verCostos()?`<label class="f">Costo unitario<input type="number" min="0" step="1" id="n-costo" placeholder="0"></label>
+    <label class="f">Recargo sobre costo %<input type="number" min="0" step="1" id="n-rec" value="100"></label>`:`<input type="hidden" id="n-costo" value=""><input type="hidden" id="n-rec" value="100">`}
     <label class="f">Precio de venta *<input type="number" min="0" step="1" id="n-precio" required placeholder="0"></label>
     <div class="f" style="justify-content:flex-end"><span class="hint" id="n-margen">Margen: —</span></div>
   </div>
@@ -668,10 +684,10 @@ AFTER.ingresar=()=>{
     $('#varRows').addEventListener('input',e=>{const t=e.target;if(t.dataset.var==null)return;vars[+t.dataset.var][t.dataset.k]=t.dataset.k==='cant'?numIn(t.value):t.value});
     $('#varRows').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.dataset.k==='code')e.preventDefault()});
     const c=$('#n-costo'),r=$('#n-rec'),p=$('#n-precio');
-    const marg=()=>{const co=numIn(c.value),pr=numIn(p.value);$('#n-margen').textContent=pr?'Con tarjeta: '+money(pTarjeta(pr))+' · Margen '+pct((pr-co)/pr)+' · Ganás '+money(pr-co)+' por prenda':'Margen: —'};
+    const marg=()=>{const co=numIn(c.value),pr=numIn(p.value);if(!verCostos()){$('#n-margen').textContent=pr?'Con tarjeta: '+money(pTarjeta(pr)):'';return}$('#n-margen').textContent=pr?'Con tarjeta: '+money(pTarjeta(pr))+' · Margen '+pct((pr-co)/pr)+' · Ganás '+money(pr-co)+' por prenda':'Margen: —'};
     c.oninput=r.oninput=()=>{const co=numIn(c.value);if(co)p.value=Math.round(co*(1+numIn(r.value)/100)/100)*100;marg()};
     p.oninput=()=>{const co=numIn(c.value),pr=numIn(p.value);if(co)r.value=Math.round((pr/co-1)*100);marg()};
-    $('#n-nombre').addEventListener('change',e=>{const ex=db.items.find(i=>i.nombre.toLowerCase()===e.target.value.trim().toLowerCase());if(ex){$('#n-cat').value=ex.categoria;$('#n-marca').value=ex.marca;$('#n-prov').value=ex.proveedor;c.value=ex.costo;p.value=ex.precio;marg()}});
+    $('#n-nombre').addEventListener('change',e=>{const ex=db.items.find(i=>i.nombre.toLowerCase()===e.target.value.trim().toLowerCase());if(ex){$('#n-cat').value=ex.categoria;$('#n-marca').value=ex.marca;$('#n-prov').value=ex.proveedor;if(verCostos())c.value=ex.costo;p.value=ex.precio;marg()}});
     $('#fNueva').onsubmit=e=>{e.preventDefault();guardarNueva()};
   }else AFTER_repo();
 };
@@ -710,10 +726,10 @@ function ingRepo(){return`
   <label class="f">Buscá o escaneá la prenda<span class="inrow"><input id="r-q" placeholder="Código, nombre, talle…" autocomplete="off">${camBtn('r-q')}</span></label>
   <div class="results" id="r-res"></div>
   ${repItem?`<form id="fRepo" class="grid" style="gap:12px;border-top:1px solid var(--line);padding-top:14px">
-    <div><span class="item-name">${esc(fullName(repItem))}</span> <span class="item-sub">Talle ${esc(repItem.talle||'—')} · <span class="mono">${esc(repItem.code)}</span> · Hay ${repItem.stock} u. · Costo actual ${money(repItem.costo)}</span></div>
+    <div><span class="item-name">${esc(fullName(repItem))}</span> <span class="item-sub">Talle ${esc(repItem.talle||'—')} · <span class="mono">${esc(repItem.code)}</span> · Hay ${repItem.stock} u.${verCostos()?' · Costo actual '+money(repItem.costo):''}</span></div>
     <div class="grid g4">
       <label class="f">Cantidad que entra<input type="number" min="1" id="r-cant" value="1"></label>
-      <label class="f">Costo unitario de esta compra<input type="number" min="0" id="r-costo" value="${repItem.costo}"></label>
+      ${verCostos()?`<label class="f">Costo unitario de esta compra<input type="number" min="0" id="r-costo" value="${repItem.costo}"></label>`:''}
       <label class="f">Precio de venta<input type="number" min="0" id="r-precio" value="${repItem.precio}"></label>
     </div>
     <span class="hint">Si el costo cambió, el costo de la prenda pasa a ser el promedio ponderado entre lo que había y lo que entra.</span>
@@ -726,7 +742,7 @@ function AFTER_repo(){
   q.oninput=show;q.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();const it=itemByCode(q.value);if(it){repItem=it;render()}else show()}};
   if(repItem){$('#r-cant').focus();$('#r-cant').select();$('#fRepo').onsubmit=e=>{e.preventDefault();
     const c=numIn($('#r-cant').value);if(c<=0){toast('La cantidad tiene que ser mayor a 0',true);return}
-    ingreso(repItem,c,numIn($('#r-costo').value));const np=numIn($('#r-precio').value);if(np&&np!==repItem.precio){repItem.precio=np;w('items',repItem.id,{precio:np})}
+    ingreso(repItem,c,$('#r-costo')?numIn($('#r-costo').value):repItem.costo);const np=numIn($('#r-precio').value);if(np&&np!==repItem.precio){repItem.precio=np;w('items',repItem.id,{precio:np})}
     if($('#r-lbl').checked)queueLabels(repItem,c);commit();lastIngreso=`Sumaste ${c} u. a ${fullName(repItem)} talle ${repItem.talle||'—'}. Ahora hay ${repItem.stock}.`;repItem=null;render()}}
 }
 ACT['rep-pick']=b=>{repItem=itemById(b.dataset.id);render()};
@@ -741,7 +757,7 @@ V.stock=()=>{const tot=db.items.reduce((a,i)=>a+Math.max(0,i.stock),0);
     <label class="f">Categoría<select id="stkCat"><option value="">Todas</option>${[...new Set(db.items.map(i=>i.categoria).filter(Boolean))].sort().map(c=>`<option ${c===stkCat?'selected':''}>${esc(c)}</option>`).join('')}</select></label>
     <div class="seg"><button data-act="stk-fil" data-f="todos" aria-pressed="${stkFil==='todos'}">Todos</button><button data-act="stk-fil" data-f="bajo" aria-pressed="${stkFil==='bajo'}">Quedan pocas</button><button data-act="stk-fil" data-f="sin" aria-pressed="${stkFil==='sin'}">Sin stock</button></div>
   </div>
-  <div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Prenda</th><th>Talle</th><th class="r">Stock</th><th class="r">Costo</th><th class="r">Precio</th><th class="r">Tarjeta</th><th class="r">Margen</th><th></th></tr></thead><tbody id="stkBody"></tbody></table></div>`};
+  <div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Prenda</th><th>Talle</th><th class="r">Stock</th>${verCostos()?'<th class="r">Costo</th>':''}<th class="r">Precio</th><th class="r">Tarjeta</th>${verCostos()?'<th class="r">Margen</th>':''}<th></th></tr></thead><tbody id="stkBody"></tbody></table></div>`};
 function renderStock(){
   const b=$('#stkBody');if(!b)return;
   let l=stkQ.trim()?searchItems(stkQ,10000):db.items.slice();
@@ -753,8 +769,8 @@ function renderStock(){
     <td><div class="item-name">${esc(fullName(i))}</div><div class="item-sub">${esc([i.categoria,i.marca].filter(Boolean).join(' · '))}</div></td>
     <td>${esc(i.talle||'—')}</td>
     <td class="r"><span class="pill ${i.stock<=0?'bad':i.stock<=2?'warn':'good'}">${i.stock}</span></td>
-    <td class="r num">${money(i.costo)}</td><td class="r num">${money(i.precio)}</td><td class="r num muted">${money(pTarjeta(i.precio))}</td>
-    <td class="r num">${i.precio?pct((i.precio-i.costo)/i.precio):'—'}</td>
+    ${verCostos()?`<td class="r num">${i.costo?money(i.costo):'<span class="pill warn">Falta costo</span>'}</td>`:''}<td class="r num">${money(i.precio)}</td><td class="r num muted">${money(pTarjeta(i.precio))}</td>
+    ${verCostos()?`<td class="r num">${i.precio&&i.costo?pct((i.precio-i.costo)/i.precio):'—'}</td>`:''}
     <td style="white-space:nowrap"><button class="btn sm" data-act="stk-label" data-id="${i.id}">Etiqueta</button> <button class="btn sm" data-act="stk-adj" data-id="${i.id}">Ajustar</button> <button class="btn sm" data-act="stk-edit" data-id="${i.id}">Editar</button></td></tr>`).join('')
     :`<tr><td colspan="9" class="empty">${db.items.length?'Ninguna prenda coincide con el filtro.':'Todavía no hay mercadería cargada. Empezá en “Ingresar mercadería”.'}</td></tr>`;
 }
@@ -775,10 +791,10 @@ ACT['stk-edit']=b=>{const it=itemById(b.dataset.id);const vend=db.movs.some(m=>m
    <label class="f">Prenda<input id="e-nombre" value="${esc(it.nombre)}"></label><label class="f">Categoría<input id="e-cat" value="${esc(it.categoria)}" list="dlC2"></label>
    <label class="f">Talle<input id="e-talle" value="${esc(it.talle)}"></label><label class="f">Color<input id="e-color" value="${esc(it.color)}"></label>
    <label class="f">Marca<input id="e-marca" value="${esc(it.marca)}"></label><label class="f">Proveedor<input id="e-prov" value="${esc(it.proveedor)}"></label>
-   <label class="f">Costo<input type="number" id="e-costo" value="${it.costo}"></label><label class="f">Precio<input type="number" id="e-precio" value="${it.precio}"></label></div>
+   ${verCostos()?`<label class="f">Costo<input type="number" id="e-costo" value="${it.costo}"></label>`:''}<label class="f">Precio<input type="number" id="e-precio" value="${it.precio}"></label></div>
    <span class="hint">Código <span class="mono">${esc(it.code)}</span> · Stock ${it.stock}. Si cambiás el precio, reimprimí la etiqueta.</span>${dl('dlC2',catsList())}
-   <div class="modal-actions">${vend?'':'<button class="btn danger" id="edel" style="margin-right:auto">Eliminar</button>'}<button class="btn" data-act="modal-close">Cancelar</button><button class="btn pri" id="eok">Guardar</button></div>`,
-  c=>{$('#eok',c).onclick=()=>{const old=it.precio;const f={nombre:$('#e-nombre').value.trim()||it.nombre,categoria:$('#e-cat').value.trim(),talle:$('#e-talle').value.trim(),color:$('#e-color').value.trim(),marca:$('#e-marca').value.trim(),proveedor:$('#e-prov').value.trim(),costo:numIn($('#e-costo').value),precio:numIn($('#e-precio').value)};
+   <div class="modal-actions">${vend||isVend()?'':'<button class="btn danger" id="edel" style="margin-right:auto">Eliminar</button>'}<button class="btn" data-act="modal-close">Cancelar</button><button class="btn pri" id="eok">Guardar</button></div>`,
+  c=>{$('#eok',c).onclick=()=>{const old=it.precio;const f={nombre:$('#e-nombre').value.trim()||it.nombre,categoria:$('#e-cat').value.trim(),talle:$('#e-talle').value.trim(),color:$('#e-color').value.trim(),marca:$('#e-marca').value.trim(),proveedor:$('#e-prov').value.trim(),precio:numIn($('#e-precio').value)};if($('#e-costo'))f.costo=numIn($('#e-costo').value);
       Object.assign(it,f);w('items',it.id,f);commit();closeModal();if(view==='stock')renderStock();toast(old!==it.precio?'Guardado. Cambió el precio: reimprimí la etiqueta.':'Guardado')};
      const d=$('#edel',c);if(d)d.onclick=()=>confirmBox('Eliminar prenda','Se borra '+esc(fullName(it))+' talle '+esc(it.talle||'—')+' y su historial de ingresos. No tiene ventas.','Eliminar',()=>{
        db.items=db.items.filter(x=>x!==it);w('items',it.id,{borrado:true});
@@ -893,7 +909,7 @@ V.ventas=()=>{const[a,b]=rangeOf(per.ventas);const vs=db.ventas.filter(v=>new Da
   ${vs.length?vs.map(v=>`<tr style="${v.anulada?'opacity:.55':''}"><td class="mono">${esc(v.nro)}</td><td class="num">${fdate(v.fecha)} ${ftime(v.fecha)}</td>
    <td>${v.items.map(l=>`${l.cant}× ${esc(l.nombre)} <span class="muted">${esc(l.talle||'')}</span>`).join('<br>')}</td>
    <td>${esc(v.pago)}</td><td class="r num">${v.desc?money(v.desc):''}</td><td class="r num"><b>${money(v.total)}</b>${v.recargo?`<div class="hint">incluye recargo ${money(v.recargo)}</div>`:''}</td>
-   <td>${v.anulada?'<span class="pill bad">Anulada</span>':`<button class="btn sm danger" data-act="venta-anular" data-id="${v.id}">Anular</button>`}</td></tr>`).join('')
+   <td>${v.anulada?'<span class="pill bad">Anulada</span>':puedeAnular()?`<button class="btn sm danger" data-act="venta-anular" data-id="${v.id}">Anular</button>`:`<span class="pill neu">OK</span>`}</td></tr>`).join('')
    :`<tr><td colspan="7" class="empty">No hay ventas en este período.</td></tr>`}</tbody></table></div>`};
 ACT['venta-anular']=b=>{const v=db.ventas.find(x=>x.id===b.dataset.id);
   confirmBox('Anular venta #'+v.nro,'Se devuelven al stock las prendas ('+v.items.reduce((a,l)=>a+l.cant,0)+') y se descuenta '+money(v.total)+' de los ingresos. Usalo para errores o devoluciones.','Anular venta',()=>{
@@ -1094,6 +1110,23 @@ ACT['gasto-del']=b=>confirmBox('Borrar gasto','Se elimina este gasto de los info
 /* ============ AJUSTES ============ */
 const legacy=()=>{const d=LS.get('percha_tienda_v1',null);if(!d||!Array.isArray(d.items))return null;const items=d.items.filter(i=>!i.demo);return items.length?d:null};
 V.datos=()=>{const lg=legacy();return`<div class="vhead"><div><h2>Ajustes</h2><p>Los datos viven en Firebase y se comparten entre todos los equipos donde ingreses. Cada equipo guarda además una copia para seguir vendiendo si se corta internet.</p></div></div>
+ <div class="panel grid" style="gap:12px" id="pVend"><h3>Modo vendedor</h3>
+  <p class="muted" style="margin:0">El equipo del local queda mostrando solo lo que elijas. Para ver todo se pide el PIN y, después de 10 minutos sin uso, se vuelve a bloquear solo. Ajustes nunca se muestra en modo vendedor.</p>
+  <div class="grid g2" style="align-items:end">
+   <label class="f">${db.pinHash?'PIN (dejalo vacío para no cambiarlo)':'Elegí un PIN de 4 a 8 números'}<span class="pw"><input type="password" id="vPin" inputmode="numeric" autocomplete="off" maxlength="8"><button type="button" data-act="eye" data-for="vPin" aria-label="Mostrar PIN">${EYE}</button></span></label>
+   <div class="hint">${db.pinHash?'<span class="pill good">PIN configurado</span>':'<span class="pill warn">Todavía sin PIN</span>'}</div>
+  </div>
+  <div><div class="hint" style="margin-bottom:6px">Qué puede ver la vendedora (Vender siempre está):</div>
+   <div class="row" style="gap:6px 18px">${[['ingresar','Ingresar mercadería'],['stock','Stock'],['etiquetas','Etiquetas'],['ventas','Ventas'],['cajas','Cajas'],['informes','Ingresos'],['patrimonio','Patrimonio'],['gastos','Gastos']].map(([k,l])=>`<label class="check"><input type="checkbox" data-vtab="${k}" ${perms().tabs.includes(k)?'checked':''}> ${l}</label>`).join('')}</div></div>
+  <div class="row" style="gap:6px 18px">
+   <label class="check"><input type="checkbox" id="vCost" ${perms().costos?'checked':''}> Ver costos y márgenes</label>
+   <label class="check"><input type="checkbox" id="vAnul" ${perms().anular?'checked':''}> Anular ventas</label>
+   <label class="check"><input type="checkbox" id="vHoy" ${perms().hoy?'checked':''}> Ver lo vendido hoy (arriba)</label>
+  </div>
+  <div class="row"><button class="btn pri" data-act="vend-save">Guardar</button>
+   ${equipoVendedor()?'<button class="btn" data-act="relock">Bloquear ahora</button><button class="btn danger" data-act="vend-off">Quitar modo vendedor de este equipo</button>':'<button class="btn" data-act="vend-on">Poner ESTE equipo en modo vendedor</button>'}</div>
+  <span class="hint">${equipoVendedor()?'Este equipo está en modo vendedor (ahora desbloqueado).':'Hacelo en la computadora o celular que usa la vendedora, estando vos logueado.'} Ojo: la vendedora no tiene que saber la contraseña de la cuenta; con el equipo ya logueado no la necesita.</span>
+ </div>
  <div class="panel grid" style="gap:12px"><h3>Tienda</h3><div class="row"><label class="f grow">Nombre de la tienda (para etiquetas sin logo)<input id="cfgT" value="${esc(tiendaNombre())}"></label><label class="f">Recargo con tarjeta %<input type="number" min="0" max="100" step="1" id="cfgR" value="${recargo()}" style="width:120px"></label><button class="btn pri" data-act="cfg-save">Guardar</button></div><span class="hint">El recargo se usa en las etiquetas y se suma solo al cobrar con Débito o Crédito. Se redondea a los $100. Vale para todos los equipos.</span></div>
  <div class="panel grid" style="gap:10px"><h3>Conexión</h3>
   <div>Sesión: <b>${esc(auth.email)}</b> · ${net==='ok'?'<span class="pill good">Sincronizado</span>':net==='err'?'<span class="pill bad">Sin permisos</span>':'<span class="pill warn">Sin conexión</span>'} ${outbox.length?`<span class="pill warn">${outbox.length} cambios por subir</span>`:''}</div>
@@ -1148,40 +1181,82 @@ ACT['exp-csv-ventas']=()=>{const r=[['Venta','Fecha','Hora','Pago','Código','Pr
   download('ventas-'+dkey(new Date())+'.csv',csv(r),'text/csv')};
 
 /* ============ CÁMARA ============ */
-const cam={stream:null,reader:null,timer:null,last:'',lastT:0};
+/* Para leer de más lejos: cámara en alta resolución, zoom de la cámara y el lector analiza
+   solo la franja del recuadro a resolución completa (sin achicar la imagen). */
+const cam={stream:null,track:null,timer:null,last:'',lastT:0,zx:null,det:null,cv:null};
 let zxP=null;
 function loadZX(){if(window.ZXing)return Promise.resolve();if(zxP)return zxP;
   const srcs=['https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js','https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js'];
   zxP=new Promise((res,rej)=>{const tryN=i=>{if(i>=srcs.length){zxP=null;rej(new Error('No se pudo cargar el lector'));return}const s=document.createElement('script');s.src=srcs[i];s.onload=()=>res();s.onerror=()=>{s.remove();tryN(i+1)};document.head.appendChild(s)};tryN(0)});return zxP}
-function beep(){try{const A=window.AudioContext||window.webkitAudioContext;beep.c=beep.c||new A();const o=beep.c.createOscillator(),g=beep.c.createGain();o.frequency.value=1650;g.gain.value=.12;o.connect(g);g.connect(beep.c.destination);o.start();o.stop(beep.c.currentTime+.08)}catch(e){}try{navigator.vibrate&&navigator.vibrate(60)}catch(e){}}
+/* pitido fuerte tipo lector de supermercado (onda cuadrada, volumen alto) */
+const SND={get on(){return LS.get('percha_sonido',true)},set on(v){LS.set('percha_sonido',v)}};
+function audioCtx(){try{const A=window.AudioContext||window.webkitAudioContext;if(!beep.c)beep.c=new A();if(beep.c.state==='suspended')beep.c.resume();return beep.c}catch(e){return null}}
+function beep(){
+  if(SND.on){const c=audioCtx();if(c){try{const t=c.currentTime;const o=c.createOscillator(),g=c.createGain();o.type='square';o.frequency.setValueAtTime(2700,t);
+    g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(1,t+.005);g.gain.setValueAtTime(1,t+.13);g.gain.exponentialRampToValueAtTime(0.0001,t+.16);
+    o.connect(g);g.connect(c.destination);o.start(t);o.stop(t+.17)}catch(e){}}}
+  try{navigator.vibrate&&navigator.vibrate(120)}catch(e){}
+  const f=$('.camv');if(f){f.classList.add('hit');clearTimeout(beep.t);beep.t=setTimeout(()=>f.classList.remove('hit'),350)}
+}
 async function openCam(onCode,continuous){
-  modal(`<h3>Escanear con la cámara</h3><div class="camv"><video id="camVid" playsinline muted autoplay></video><div class="guide"></div></div>
-   <p class="muted" id="camMsg" style="margin:0">Poné el código de barras dentro del recuadro, a unos 10–15 cm.</p>${continuous?'<p class="hint" style="margin:0">Cada etiqueta se cuenta una vez. Para sumar otra igual, sacá la cámara y volvé a apuntar.</p>':''}
+  modal(`<h3>Escanear con la cámara</h3><div class="camv" id="camBox"><video id="camVid" playsinline muted autoplay></video><div class="guide"></div></div>
+   <div class="row" style="align-items:center;gap:8px" id="camCtl" hidden>
+     <span class="hint" style="min-width:42px">Zoom</span><input type="range" id="camZoom" style="flex:1;min-width:120px;padding:0" aria-label="Zoom">
+     <b class="num" id="camZv" style="min-width:38px">1×</b>
+     <button type="button" class="btn sm" id="camTorch" hidden>💡 Luz</button>
+   </div>
+   <p class="muted" id="camMsg" style="margin:0">Poné el código dentro del recuadro. Si está lejos, subí el zoom hasta que el código ocupe casi todo el ancho del recuadro.</p>
+   ${continuous?'<p class="hint" style="margin:0">Cada etiqueta se cuenta una vez. Para sumar otra igual, sacá la cámara y volvé a apuntar.</p>':''}
    ${continuous?'<div class="camlog" id="camLog"></div>':''}
-   <div class="modal-actions"><button class="btn ${continuous?'pri':''}" data-act="modal-close">${continuous?'Listo':'Cancelar'}</button></div>`);
-  beep.c=beep.c||null;try{const A=window.AudioContext||window.webkitAudioContext;if(!beep.c)beep.c=new A()}catch(e){}
+   <div class="modal-actions"><label class="check" style="margin-right:auto"><input type="checkbox" id="camSnd" ${SND.on?'checked':''}> Sonido</label><button class="btn ${continuous?'pri':''}" data-act="modal-close">${continuous?'Listo':'Cancelar'}</button></div>`);
+  audioCtx();
+  $('#camSnd').onchange=e=>{SND.on=e.target.checked;if(SND.on)beep()};
   const v=$('#camVid');const msg=t=>{const m=$('#camMsg');if(m)m.textContent=t};
   const hit=code=>{const t=Date.now();if(code===cam.last&&t-cam.lastT<1500){cam.lastT=t;return}cam.last=code;cam.lastT=t;beep();
     if(!continuous){closeModal();onCode(code);return}
     const r=onCode(code);const log=$('#camLog');if(log)log.insertAdjacentHTML('afterbegin',`<div>${r?'✓ '+esc(fullName(r))+' · '+esc(r.talle||'—'):'✕ <span class="mono">'+esc(code)+'</span> no se pudo agregar'}</div>`)};
-  const vc={facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}};
   try{
+    try{cam.stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}})}
+    catch(e){if(e&&e.name==='NotAllowedError')throw e;cam.stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'}}})}
+    if($('#modal').hidden){camStop();return}
+    cam.track=cam.stream.getVideoTracks()[0];v.srcObject=cam.stream;await v.play().catch(()=>{});
+    await new Promise(r=>{if(v.videoWidth)r();else v.onloadedmetadata=()=>r()});
+    const box=$('#camBox');if(box&&v.videoWidth)box.style.aspectRatio=v.videoWidth+'/'+v.videoHeight; /* sin recorte: el recuadro coincide con lo que se analiza */
+    /* enfoque continuo, zoom y linterna si el celular los tiene */
+    const caps=cam.track.getCapabilities?cam.track.getCapabilities():{};
+    try{if(caps.focusMode&&caps.focusMode.includes('continuous'))await cam.track.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
+    if(caps.zoom&&caps.zoom.max>caps.zoom.min){
+      const z=$('#camZoom'),zv=$('#camZv');const mn=caps.zoom.min,mx=Math.min(caps.zoom.max,8),st=caps.zoom.step||0.1;
+      z.min=mn;z.max=mx;z.step=st;const saved=LS.get('percha_zoom',Math.min(2,mx));
+      const setZ=async val=>{val=Math.max(mn,Math.min(mx,+val));z.value=val;zv.textContent=(+val).toFixed(1).replace('.0','')+'×';try{await cam.track.applyConstraints({advanced:[{zoom:val}]})}catch(e){}};
+      z.oninput=()=>{setZ(z.value);LS.set('percha_zoom',+z.value)};await setZ(saved);$('#camCtl').hidden=false;
+    }
+    if(caps.torch){const tb=$('#camTorch');tb.hidden=false;$('#camCtl').hidden=false;let on=false;tb.onclick=async()=>{on=!on;try{await cam.track.applyConstraints({advanced:[{torch:on}]});tb.classList.toggle('pri',on)}catch(e){}}}
+    /* lector: nativo del celular si existe, si no ZXing */
     let native=false;
     if('BarcodeDetector' in window){try{native=(await BarcodeDetector.getSupportedFormats()).includes('code_128')}catch(e){}}
-    if(native){
-      cam.stream=await navigator.mediaDevices.getUserMedia({video:vc,audio:false});
-      if($('#modal').hidden){camStop();return}
-      v.srcObject=cam.stream;await v.play().catch(()=>{});
-      try{const tr=cam.stream.getVideoTracks()[0];const caps=tr.getCapabilities?tr.getCapabilities():{};if(caps.focusMode&&caps.focusMode.includes('continuous'))await tr.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
-      const det=new BarcodeDetector({formats:['code_128','ean_13','ean_8','upc_a','upc_e','code_39']});
-      const loop=async()=>{if(!cam.stream)return;try{const r=await det.detect(v);if(r&&r[0])hit(r[0].rawValue)}catch(e){}cam.timer=setTimeout(loop,110)};loop();
-    }else{
-      msg('Cargando el lector…');await loadZX();if($('#modal').hidden)return;
-      /* sin "hints": con ellos la lectura en video continuo de esta versión no decodifica */
-      cam.reader=new window.ZXing.BrowserMultiFormatReader(undefined,120);
-      await cam.reader.decodeFromConstraints({video:vc,audio:false},v,res=>{if(res)hit(res.getText())});
-      msg('Poné el código de barras dentro del recuadro, a unos 10–15 cm.');
-    }
+    if(native)cam.det=new BarcodeDetector({formats:['code_128','ean_13','ean_8','upc_a','upc_e','code_39']});
+    else{msg('Cargando el lector…');await loadZX();if($('#modal').hidden)return;
+      const Z=window.ZXing;cam.zx={Z,r:new Z.MultiFormatReader()};
+      const h=new Map();h.set(Z.DecodeHintType.POSSIBLE_FORMATS,[Z.BarcodeFormat.CODE_128,Z.BarcodeFormat.EAN_13,Z.BarcodeFormat.EAN_8,Z.BarcodeFormat.UPC_A,Z.BarcodeFormat.CODE_39]);h.set(Z.DecodeHintType.TRY_HARDER,true);cam.zx.r.setHints(h);
+      msg('Poné el código dentro del recuadro. Si está lejos, subí el zoom hasta que el código ocupe casi todo el ancho del recuadro.')}
+    cam.cv=document.createElement('canvas');const ctx=cam.cv.getContext('2d',{willReadFrequently:true});
+    let n=0;
+    const loop=async()=>{if(!cam.stream)return;
+      const W=v.videoWidth,H=v.videoHeight;
+      if(W&&H){
+        /* franja del recuadro (90% del ancho, 30% del alto) a resolución completa; cada 4 vueltas, toda la imagen */
+        const full=(n++%4===3);const sx=full?0:Math.round(W*.05),sw=full?W:Math.round(W*.9),sy=full?0:Math.round(H*.35),sh=full?H:Math.round(H*.3);
+        const k=full?Math.min(1,1280/W):1;cam.cv.width=Math.round(sw*k);cam.cv.height=Math.round(sh*k);
+        ctx.drawImage(v,sx,sy,sw,sh,0,0,cam.cv.width,cam.cv.height);
+        try{
+          if(cam.det){const r=await cam.det.detect(cam.cv);if(r&&r[0])hit(r[0].rawValue)}
+          else if(cam.zx){const Z=cam.zx.Z;const bmp=new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cam.cv)));
+            try{const res=cam.zx.r.decodeWithState(bmp);if(res)hit(res.getText())}catch(e){}}
+        }catch(e){}
+      }
+      cam.timer=setTimeout(loop,cam.det?60:90)};
+    loop();
   }catch(e){
     camStop();
     msg(e&&e.name==='NotAllowedError'?'No hay permiso para usar la cámara. Tocá el candado de la barra de direcciones y permití la cámara.'
@@ -1189,7 +1264,7 @@ async function openCam(onCode,continuous){
       :e&&e.name==='NotFoundError'?'Este equipo no tiene cámara.':'No se pudo abrir la cámara: '+(e&&e.message||e));
   }
 }
-function camStop(){clearTimeout(cam.timer);cam.timer=null;if(cam.reader){try{cam.reader.reset()}catch(e){}cam.reader=null}if(cam.stream){cam.stream.getTracks().forEach(t=>t.stop());cam.stream=null}}
+function camStop(){clearTimeout(cam.timer);cam.timer=null;cam.det=null;cam.zx=null;cam.track=null;if(cam.stream){cam.stream.getTracks().forEach(t=>t.stop());cam.stream=null}}
 ACT.cam=b=>{const t=b.dataset.target;
   if(t==='scan'){openCam(code=>scanSubmit(code),true);return}
   if(t.startsWith('var-')){const i=+t.slice(4);openCam(code=>{vars[i].code=code;renderVars()});return}
@@ -1199,6 +1274,25 @@ ACT.cam=b=>{const t=b.dataset.target;
 /* ============ eventos globales ============ */
 ACT.tab=(b,e)=>{e&&e.preventDefault&&e.preventDefault();go(b.dataset.t)};
 ACT['modal-close']=closeModal;
+function leerPerms(){return{tabs:$$('[data-vtab]').filter(i=>i.checked).map(i=>i.dataset.vtab),costos:$('#vCost').checked,anular:$('#vAnul').checked,hoy:$('#vHoy').checked}}
+async function guardarVend(){const pin=$('#vPin').value.trim();const f={perms:leerPerms()};
+  if(pin){if(!/^\d{4,8}$/.test(pin)){toast('El PIN tiene que tener de 4 a 8 números',true);return false}f.pinHash=await hashPin(pin)}
+  db.perms=f.perms;if(f.pinHash)db.pinHash=f.pinHash;w('meta',null,f);commit();return true}
+ACT['vend-save']=async()=>{if(await guardarVend()){render();toast('Guardado')}};
+ACT['vend-on']=async()=>{if(!await guardarVend())return;if(!db.pinHash){toast('Primero elegí un PIN',true);$('#vPin').focus();return}
+  LS.set('percha_vendedor',true);desbloqueado=false;go('vender');toast('Este equipo quedó en modo vendedor')};
+ACT['vend-off']=()=>confirmBox('Quitar modo vendedor','Este equipo vuelve a mostrar todo, sin pedir PIN.','Quitar',()=>{LS.del('percha_vendedor');desbloqueado=false;render();toast('Modo vendedor quitado de este equipo')},false);
+ACT.relock=()=>{desbloqueado=false;closeModal();go('vender');toast('Bloqueado: modo vendedor')};
+ACT.unlock=()=>modal(`<h3>Ver todo</h3><p class="muted" style="margin:0">Ingresá el PIN del dueño.</p>
+  <label class="f">PIN<span class="pw"><input type="password" id="uPin" inputmode="numeric" autocomplete="off" maxlength="8"><button type="button" data-act="eye" data-for="uPin" aria-label="Mostrar PIN">${EYE}</button></span></label>
+  <div class="err" id="uErr" style="color:var(--bad);font-size:.88rem"></div>
+  <div class="modal-actions"><button class="btn" data-act="modal-close">Cancelar</button><button class="btn pri" id="uOk">Desbloquear</button></div>`,c=>{
+  let tries=0;const ok=async()=>{if(tries>=5){$('#uErr').textContent='Demasiados intentos. Esperá un minuto.';return}
+    if(await hashPin($('#uPin').value.trim())===db.pinHash){desbloqueado=true;ultimaAct=Date.now();closeModal();render();toast('Desbloqueado. Se vuelve a bloquear tras 10 minutos sin uso.')}
+    else{tries++;$('#uErr').textContent='PIN incorrecto.';$('#uPin').select();if(tries>=5)setTimeout(()=>tries=0,60000)}};
+  $('#uOk',c).onclick=ok;$('#uPin',c).onkeydown=e=>{if(e.key==='Enter')ok()}});
+['pointerdown','keydown'].forEach(ev=>document.addEventListener(ev,()=>{ultimaAct=Date.now()},true));
+setInterval(()=>{if(desbloqueado&&equipoVendedor()&&Date.now()-ultimaAct>10*60*1000){desbloqueado=false;closeModal();go('vender');toast('Se volvió a bloquear por inactividad')}},20000);
 ACT.eye=b=>{const i=$('#'+b.dataset.for);if(!i)return;const show=i.type==='password';i.type=show?'text':'password';b.setAttribute('aria-label',show?'Ocultar contraseña':'Mostrar contraseña');b.style.color=show?'var(--accent)':''};
 ACT.olvide=async()=>{const em=$('#le').value.trim(),m=$('#lerr');
   if(!em){m.className='err';m.textContent='Escribí tu mail arriba y tocá de nuevo "Olvidé mi contraseña".';$('#le').focus();return}
